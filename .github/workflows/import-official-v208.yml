@@ -12,7 +12,7 @@ concurrency:
 jobs:
   import:
     if: github.repository == 'ineklemihribanse-design/WordQuestAI-Updates' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
@@ -24,9 +24,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view "$TAG" -R "$TARGET_REPO" >/dev/null 2>&1; then
-            echo 'Release already exists; refusing overwrite.'
-            exit 1
+          release_id="$(gh api "repos/$TARGET_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name == env.TAG)] | if length == 1 then .[0].id elif length == 0 then "" else error("Duplicate tag") end')"
+          if [ -n "$release_id" ]; then
+            test "$release_id" = 465445135
+            echo "Resume existing verified draft $release_id"
           fi
           mkdir -p "$RUNNER_TEMP/wq-import"
           cd "$RUNNER_TEMP/wq-import"
@@ -75,8 +76,12 @@ jobs:
           "$aapt" dump badging WordQuestAI.apk > "$RUNNER_TEMP/wq-badging.txt"
           grep -Fq "name='com.kelimebulmacasi.a1.practice.fresh'" "$RUNNER_TEMP/wq-badging.txt"
           grep -Fq "versionCode='222'" "$RUNNER_TEMP/wq-badging.txt"
-          gh release create "$TAG" update.json WordQuestAI.apk WordQuestAI-217-to-222.wqd.gz WordQuestAI-218-to-222.wqd.gz WordQuestAI-219-to-222.wqd.gz WordQuestAI-220-to-222.wqd.gz WordQuestAI-221-to-222.wqd.gz -R "$TARGET_REPO" --target main --draft --title 'WordQuest AI 1.0.208' --notes 'Resmi imzali APK ve dogrulanmis fark guncellemeleri. Bu yayin mevcut 1.0.208 surumunun birebir kopyasidir; yeni APK degildir.'
-          gh api "repos/$TARGET_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/wq-import-release.json"
+          if [ -z "$release_id" ]; then
+            gh release create "$TAG" update.json WordQuestAI.apk WordQuestAI-217-to-222.wqd.gz WordQuestAI-218-to-222.wqd.gz WordQuestAI-219-to-222.wqd.gz WordQuestAI-220-to-222.wqd.gz WordQuestAI-221-to-222.wqd.gz -R "$TARGET_REPO" --target main --draft --title 'WordQuest AI 1.0.208' --notes 'Resmi imzali APK ve dogrulanmis fark guncellemeleri. Bu yayin mevcut 1.0.208 surumunun birebir kopyasidir; yeni APK degildir.'
+            release_id="$(gh api "repos/$TARGET_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name == env.TAG and .draft)] | if length == 1 then .[0].id else error("Expected one draft") end')"
+          fi
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$TARGET_REPO/releases/$release_id" > "$RUNNER_TEMP/wq-import-release.json"
           python3 - <<'PY'
           import json, pathlib, hashlib, os
           j=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'wq-import-release.json').read_text())
@@ -87,5 +92,5 @@ jobs:
               with p.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
               assert a['state']=='uploaded' and a['size']==p.stat().st_size and a['digest']=='sha256:'+digest
           PY
-          gh release edit "$TAG" -R "$TARGET_REPO" --draft=false --latest
+          gh api --method PATCH "repos/$TARGET_REPO/releases/$release_id" -F draft=false -f make_latest=true --silent
           test "$(gh api "repos/$TARGET_REPO/releases/latest" --jq .tag_name)" = "$TAG"
