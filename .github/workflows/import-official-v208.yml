@@ -1,0 +1,91 @@
+name: Import verified official APK and update files
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-official-v208.yml']
+permissions:
+  contents: write
+concurrency:
+  group: wordquest-official-v208-import
+  cancel-in-progress: false
+jobs:
+  import:
+    if: github.repository == 'ineklemihribanse-design/WordQuestAI-Updates' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_REPO: ineklemihribanse-design/WordQuestAI
+      TARGET_REPO: ineklemihribanse-design/WordQuestAI-Updates
+      TAG: v1.0.208
+    steps:
+      - name: Verify and import existing public release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" -R "$TARGET_REPO" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing overwrite.'
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/wq-import"
+          cd "$RUNNER_TEMP/wq-import"
+          gh release download "$TAG" -R "$SOURCE_REPO" -p 'update.json' -p 'WordQuestAI.apk' -p 'WordQuestAI-217-to-222.wqd.gz' -p 'WordQuestAI-218-to-222.wqd.gz' -p 'WordQuestAI-219-to-222.wqd.gz' -p 'WordQuestAI-220-to-222.wqd.gz' -p 'WordQuestAI-221-to-222.wqd.gz'
+          sha256sum -c <<'HASHES'
+          054a228903d986d852cdb61bb0da1ca040e439127763c9da08ee7fe4bd4ab7e5  update.json
+          245f668ebe4fc0ba7d638c569b1eca960f78351d06fae1851f23d3e04913d8cd  WordQuestAI-217-to-222.wqd.gz
+          474b2d82bebb1acba159352766f58f166fe6681787f816482a616907c7b5f74e  WordQuestAI-218-to-222.wqd.gz
+          ee38a0fbe298410269d993477aac652bdfe2913f521e29564711723eed7bee8b  WordQuestAI-219-to-222.wqd.gz
+          ee38a0fbe298410269d993477aac652bdfe2913f521e29564711723eed7bee8b  WordQuestAI-220-to-222.wqd.gz
+          955ed4721c3646ceb47b19eec7b1f38cb826c7e0d3078219d901560f0c472dc0  WordQuestAI-221-to-222.wqd.gz
+          931b10e4ad6c8b0a0c01eb3d7c1d10f5398b7da270319fe222cccb3a5304b680  WordQuestAI.apk
+          HASHES
+          python3 - <<'PY'
+          import json, hashlib, pathlib, re
+          p=pathlib.Path('.')
+          m=json.loads((p/'update.json').read_text())
+          assert m['tag']=='v1.0.208' and m['versionCode']==222 and m['versionName']=='1.0.208'
+          assert m['packageName']=='com.kelimebulmacasi.a1.practice.fresh' and m['apkFile']=='WordQuestAI.apk'
+          apk=p/'WordQuestAI.apk'
+          with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          assert m['sha256']==digest and m['sizeBytes']==apk.stat().st_size
+          ds=m['deltas']
+          assert len(ds)==5
+          files={'update.json','WordQuestAI.apk'}
+          for d in ds:
+              name=d['file']
+              assert re.fullmatch(r'WordQuestAI-(217|218|219|220|221)-to-222\.wqd\.gz',name)
+              assert name not in files
+              files.add(name)
+              f=p/name
+              assert d['sizeBytes']==f.stat().st_size and d['sha256']==hashlib.sha256(f.read_bytes()).hexdigest()
+              assert d['targetSha256']==digest
+          assert {f.name for f in p.iterdir()}==files
+          print('Verified package metadata and five delta files.')
+          PY
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          if ! test -x "$signer" || ! test -x "$aapt"; then
+            sdkmanager 'build-tools;35.0.0' >/dev/null
+          fi
+          "$signer" verify --verbose --print-certs WordQuestAI.apk > "$RUNNER_TEMP/wq-sig.txt"
+          grep -Fqi 'Signer #1 certificate SHA-256 digest: 29f9449cef86e511bb8256ca1db58580ff88dd1badd034ff79b81c6df662bce6' "$RUNNER_TEMP/wq-sig.txt"
+          grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/wq-sig.txt"
+          grep -Fq 'Verified using v3 scheme (APK Signature Scheme v3): true' "$RUNNER_TEMP/wq-sig.txt"
+          "$aapt" dump badging WordQuestAI.apk > "$RUNNER_TEMP/wq-badging.txt"
+          grep -Fq "name='com.kelimebulmacasi.a1.practice.fresh'" "$RUNNER_TEMP/wq-badging.txt"
+          grep -Fq "versionCode='222'" "$RUNNER_TEMP/wq-badging.txt"
+          gh release create "$TAG" update.json WordQuestAI.apk WordQuestAI-217-to-222.wqd.gz WordQuestAI-218-to-222.wqd.gz WordQuestAI-219-to-222.wqd.gz WordQuestAI-220-to-222.wqd.gz WordQuestAI-221-to-222.wqd.gz -R "$TARGET_REPO" --target main --draft --title 'WordQuest AI 1.0.208' --notes 'Resmi imzali APK ve dogrulanmis fark guncellemeleri. Bu yayin mevcut 1.0.208 surumunun birebir kopyasidir; yeni APK degildir.'
+          gh api "repos/$TARGET_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/wq-import-release.json"
+          python3 - <<'PY'
+          import json, pathlib, hashlib, os
+          j=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'wq-import-release.json').read_text())
+          assert j['draft'] and j['tag_name']=='v1.0.208'
+          assert {a['name'] for a in j['assets']}=={f.name for f in pathlib.Path('.').iterdir()}
+          for a in j['assets']:
+              p=pathlib.Path(a['name'])
+              with p.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+              assert a['state']=='uploaded' and a['size']==p.stat().st_size and a['digest']=='sha256:'+digest
+          PY
+          gh release edit "$TAG" -R "$TARGET_REPO" --draft=false --latest
+          test "$(gh api "repos/$TARGET_REPO/releases/latest" --jq .tag_name)" = "$TAG"
