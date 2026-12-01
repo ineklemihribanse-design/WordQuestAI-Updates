@@ -1,0 +1,98 @@
+name: Import verified official APK and update files
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-official-v209.yml']
+permissions:
+  contents: write
+concurrency:
+  group: wordquest-official-v209-import
+  cancel-in-progress: false
+jobs:
+  import:
+    if: github.repository == 'ineklemihribanse-design/WordQuestAI-Updates' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_REPO: ineklemihribanse-design/WordQuestAI
+      TARGET_REPO: ineklemihribanse-design/WordQuestAI-Updates
+      TAG: v1.0.209
+    steps:
+      - name: Verify and import existing public release
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_id="$(gh api "repos/$TARGET_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name == env.TAG)] | if length == 1 then .[0].id elif length == 0 then "" else error("Duplicate tag") end')"
+          if [ -n "$release_id" ]; then
+            [[ "$release_id" =~ ^[0-9]+$ ]]
+            test "$(gh api "repos/$TARGET_REPO/releases/$release_id" --jq .draft)" = true
+            echo "Resume existing verified draft $release_id"
+          fi
+          test "$(gh api "repos/$TARGET_REPO/releases/latest" --jq .tag_name)" = v1.0.208
+          mkdir -p "$RUNNER_TEMP/wq-import"
+          cd "$RUNNER_TEMP/wq-import"
+          gh release download "$TAG" -R "$SOURCE_REPO" -p 'update.json' -p 'WordQuestAI.apk' -p 'WordQuestAI-218-to-223.wqd.gz' -p 'WordQuestAI-219-to-223.wqd.gz' -p 'WordQuestAI-220-to-223.wqd.gz' -p 'WordQuestAI-221-to-223.wqd.gz' -p 'WordQuestAI-222-to-223.wqd.gz'
+          sha256sum -c <<'HASHES'
+          0f12c9cc279b7433308b3b540eea213a0887166548cd4e9ce4f75b5a2641b7b5  update.json
+          77feed3ca4b8118e52472c6da4fc4f8551ed5985cdd7b475d9fcff3e1d568f6f  WordQuestAI-218-to-223.wqd.gz
+          bc20e32d4fed4936c2da897d57cc0210741f53bd76ff029d425c12ec8d0aae5e  WordQuestAI-219-to-223.wqd.gz
+          bc20e32d4fed4936c2da897d57cc0210741f53bd76ff029d425c12ec8d0aae5e  WordQuestAI-220-to-223.wqd.gz
+          9a8ca339f335e970830028bb0c5364abecc72df74fffe814ffd05b2975b02f4a  WordQuestAI-221-to-223.wqd.gz
+          7e88031627cee0e14b6788865f6d51de196d86e494f41688c2961df19ee35f24  WordQuestAI-222-to-223.wqd.gz
+          ec522112127938dd46cc3929f637f73a379899dec0a09df9206df7ba60801e09  WordQuestAI.apk
+          HASHES
+          python3 - <<'PY'
+          import json, hashlib, pathlib, re
+          p=pathlib.Path('.')
+          m=json.loads((p/'update.json').read_text())
+          assert m['tag']=='v1.0.209' and m['versionCode']==223 and m['versionName']=='1.0.209'
+          assert m['packageName']=='com.kelimebulmacasi.a1.practice.fresh' and m['apkFile']=='WordQuestAI.apk'
+          apk=p/'WordQuestAI.apk'
+          with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          assert m['sha256']==digest and m['sizeBytes']==apk.stat().st_size
+          ds=m['deltas']
+          assert len(ds)==5
+          files={'update.json','WordQuestAI.apk'}
+          for d in ds:
+              name=d['file']
+              assert re.fullmatch(r'WordQuestAI-(218|219|220|221|222)-to-223\.wqd\.gz',name)
+              assert name not in files
+              files.add(name)
+              f=p/name
+              assert d['sizeBytes']==f.stat().st_size and d['sha256']==hashlib.sha256(f.read_bytes()).hexdigest()
+              assert d['targetSha256']==digest
+          assert {f.name for f in p.iterdir()}==files
+          print('Verified package metadata and five delta files.')
+          PY
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          if ! test -x "$signer" || ! test -x "$aapt"; then
+            sdkmanager 'build-tools;35.0.0' >/dev/null
+          fi
+          "$signer" verify --verbose --print-certs WordQuestAI.apk > "$RUNNER_TEMP/wq-sig.txt"
+          grep -Fqi 'Signer #1 certificate SHA-256 digest: 29f9449cef86e511bb8256ca1db58580ff88dd1badd034ff79b81c6df662bce6' "$RUNNER_TEMP/wq-sig.txt"
+          grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/wq-sig.txt"
+          grep -Fq 'Verified using v3 scheme (APK Signature Scheme v3): true' "$RUNNER_TEMP/wq-sig.txt"
+          "$aapt" dump badging WordQuestAI.apk > "$RUNNER_TEMP/wq-badging.txt"
+          grep -Fq "name='com.kelimebulmacasi.a1.practice.fresh'" "$RUNNER_TEMP/wq-badging.txt"
+          grep -Fq "versionCode='223'" "$RUNNER_TEMP/wq-badging.txt"
+          if [ -z "$release_id" ]; then
+            gh release create "$TAG" update.json WordQuestAI.apk WordQuestAI-218-to-223.wqd.gz WordQuestAI-219-to-223.wqd.gz WordQuestAI-220-to-223.wqd.gz WordQuestAI-221-to-223.wqd.gz WordQuestAI-222-to-223.wqd.gz -R "$TARGET_REPO" --target main --draft --title 'WordQuest AI 1.0.209' --notes 'Guvenli kanal gecis surumu. Mevcut resmi imzali APK ve dogrulanmis bes fark paketi. Emulator veri koruma testi basarili; fiziksel cihaz testi henuz yapilmadi.'
+            release_id="$(gh api "repos/$TARGET_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name == env.TAG and .draft)] | if length == 1 then .[0].id else error("Expected one draft") end')"
+          fi
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$TARGET_REPO/releases/$release_id" > "$RUNNER_TEMP/wq-import-release.json"
+          python3 - <<'PY'
+          import json, pathlib, hashlib, os
+          j=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'wq-import-release.json').read_text())
+          assert j['draft'] and j['tag_name']=='v1.0.209'
+          assert {a['name'] for a in j['assets']}=={f.name for f in pathlib.Path('.').iterdir()}
+          for a in j['assets']:
+              p=pathlib.Path(a['name'])
+              with p.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+              assert a['state']=='uploaded' and a['size']==p.stat().st_size and a['digest']=='sha256:'+digest
+          PY
+          gh api --method PATCH "repos/$TARGET_REPO/releases/$release_id" -F draft=false -f make_latest=true --silent
+          test "$(gh api "repos/$TARGET_REPO/releases/latest" --jq .tag_name)" = "$TAG"
