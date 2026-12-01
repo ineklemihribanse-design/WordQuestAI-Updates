@@ -1,0 +1,63 @@
+name: Migrate existing signed public content channel
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-content-channel.yml']
+permissions:
+  contents: write
+concurrency:
+  group: migrate-content-channel
+  cancel-in-progress: false
+jobs:
+  import:
+    if: github.repository == 'ineklemihribanse-design/WordQuestAI-Updates' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Transfer only pinned public content objects, not source history
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wq-content/objects"
+          cd "$RUNNER_TEMP/wq-content"
+          curl --fail --silent --show-error --location --retry 2 'https://raw.githubusercontent.com/ineklemihribanse-design/WordQuestAI/43280c27787a1e4ec3dc01daa5c125c03c48e1aa/index.json' -o 'index.json'
+          test "$(git hash-object 'index.json')" = '5d6bafe2c5c1f17d558c40ffbb1b2a86dbd7eba8'
+          curl --fail --silent --show-error --location --retry 2 'https://raw.githubusercontent.com/ineklemihribanse-design/WordQuestAI/43280c27787a1e4ec3dc01daa5c125c03c48e1aa/objects/3bd249222b863ba71b3bab4ace778e80bbb7bbc817bbf8710ad31b0d7c4da145.html' -o 'objects/3bd249222b863ba71b3bab4ace778e80bbb7bbc817bbf8710ad31b0d7c4da145.html'
+          test "$(git hash-object 'objects/3bd249222b863ba71b3bab4ace778e80bbb7bbc817bbf8710ad31b0d7c4da145.html')" = 'b9af798d599f2d3455731e02f6110a7339ec02b5'
+          curl --fail --silent --show-error --location --retry 2 'https://raw.githubusercontent.com/ineklemihribanse-design/WordQuestAI/43280c27787a1e4ec3dc01daa5c125c03c48e1aa/objects/53fe717efe93923ca6ffe268335c5995c6ce8f6bf8c51bd2ca71f62d4e199846.html' -o 'objects/53fe717efe93923ca6ffe268335c5995c6ce8f6bf8c51bd2ca71f62d4e199846.html'
+          test "$(git hash-object 'objects/53fe717efe93923ca6ffe268335c5995c6ce8f6bf8c51bd2ca71f62d4e199846.html')" = '295c58b76d5af23b33889fba290c8dc515033176'
+          curl --fail --silent --show-error --location --retry 2 'https://raw.githubusercontent.com/ineklemihribanse-design/WordQuestAI/43280c27787a1e4ec3dc01daa5c125c03c48e1aa/objects/875ba830ee04b6d4cc295fae8886ee278adc5eb8ba4992b8b1f5dd70cc57dac6.webp' -o 'objects/875ba830ee04b6d4cc295fae8886ee278adc5eb8ba4992b8b1f5dd70cc57dac6.webp'
+          test "$(git hash-object 'objects/875ba830ee04b6d4cc295fae8886ee278adc5eb8ba4992b8b1f5dd70cc57dac6.webp')" = 'e46ce76cd1d6ac43362c25ff28846bae93e40183'
+          curl --fail --silent --show-error --location --retry 2 'https://raw.githubusercontent.com/ineklemihribanse-design/WordQuestAI/43280c27787a1e4ec3dc01daa5c125c03c48e1aa/objects/8971182d327b625b34367aa2be0424360a2202d1672f4902b4f61973e38f27eb.json' -o 'objects/8971182d327b625b34367aa2be0424360a2202d1672f4902b4f61973e38f27eb.json'
+          test "$(git hash-object 'objects/8971182d327b625b34367aa2be0424360a2202d1672f4902b4f61973e38f27eb.json')" = 'b273169ee01ab85e71bebc42b95e50e1bdf6b9ac'
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib
+          p=pathlib.Path('.')
+          doc=json.loads((p/'index.json').read_text())
+          assert doc['signature']
+          manifest=json.loads(base64.b64decode(doc['payload'],validate=True))
+          assert manifest['packageName']=='com.kelimebulmacasi.a1.practice.fresh'
+          assert manifest['schema']==1 and manifest['sequence']==1
+          for x in manifest['files']:
+              candidates=list((p/'objects').glob(x['sha256']+'.*'))
+              assert len(candidates)==1
+              data=candidates[0].read_bytes()
+              assert len(data)==x['size'] and hashlib.sha256(data).hexdigest()==x['sha256']
+          assert len(list((p/'objects').iterdir()))==4
+          PY
+          gh auth setup-git
+          git init -q -b content-channel
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add index.json objects
+          git commit -q -m 'Preserve existing signed public content channel'
+          git remote add origin 'https://github.com/ineklemihribanse-design/WordQuestAI-Updates.git'
+          if git ls-remote --exit-code --heads origin content-channel >/dev/null; then
+            echo 'Content branch already exists; refusing overwrite.'
+            exit 1
+          fi
+          git push origin HEAD:refs/heads/content-channel
+          test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/content-channel | cut -f1)"
